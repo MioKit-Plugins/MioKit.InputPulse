@@ -1,0 +1,100 @@
+name: Release nupkg
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  pack-and-release:
+    if: ${{ !github.event.deleted }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Resolve package version
+        id: version
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $pattern = '^v(?<version>(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?<prerelease>-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$'
+          $match = [regex]::Match($tag, $pattern)
+          if (-not $match.Success) {
+            throw "Tag must be v followed by a NuGet SemVer, got: $tag"
+          }
+
+          $version = $match.Groups['version'].Value
+          $prerelease = $match.Groups['prerelease'].Success.ToString().ToLowerInvariant()
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value @(
+            "version=$version"
+            "prerelease=$prerelease"
+          )
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: plugin/vue-ui/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: plugin/vue-ui/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir plugin/vue-ui install --frozen-lockfile
+
+      - name: Build frontend
+        run: pnpm --dir plugin/vue-ui build
+
+      - name: Test charts
+        run: node --test tests/chart.test.mjs
+
+      - name: Test plugin
+        run: dotnet test tests/MioKit.InputPulse.Tests.csproj --configuration Release --nologo
+
+      - name: Pack and validate plugin
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        run: .\pack.ps1 -PackageVersion $env:PACKAGE_VERSION -OutputPath artifacts
+
+      - name: Push to nuget.org
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) {
+            throw 'Missing organization or repository secret NUGET_API_KEY.'
+          }
+
+          $packages = @(Get-ChildItem -LiteralPath artifacts -Filter *.nupkg -File)
+          if ($packages.Count -ne 1) {
+            throw "Expected one nupkg under artifacts/, found $($packages.Count)."
+          }
+
+          dotnet nuget push $packages[0].FullName --api-key $env:NUGET_API_KEY `
+            --source https://api.nuget.org/v3/index.json --skip-duplicate
+          if ($LASTEXITCODE -ne 0) {
+            throw "NuGet push failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: artifacts/*.nupkg
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          prerelease: ${{ steps.version.outputs.prerelease == 'true' }}

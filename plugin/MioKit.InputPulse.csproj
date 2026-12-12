@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>InputPulse</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <!-- 插件程序集必须位于 nupkg 根目录，不是供消费项目引用的 lib 资产。 -->
+    <NoWarn>$(NoWarn);NU5100;NU5128</NoWarn>
+    <PackageId>$(MSBuildProjectName)</PackageId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Drawing.Common" Version="10.0.10" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.10" PrivateAssets="all" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlcipher" Version="2.1.11" PrivateAssets="all" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.10" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Win32.SystemEvents" Version="10.0.10" PrivateAssets="all" />
+    <PackageReference Include="MioKit.Extensions" Version="1.3.2" />
+    <PackageReference Include="MioKit.Webview2" Version="1.3.2" />
+    <PackageReference Include="MioKit.SourceGenerate" Version="1.3.2">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(TargetPath)" Pack="true" PackagePath="" />
+    <None Update="Assets/**/*" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="Assets/%(Filename)%(Extension)" />
+    <None Update="plugin.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Pack>true</Pack>
+      <PackagePath></PackagePath>
+    </None>
+    <Content Include="ui\dist\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Pack>true</Pack>
+      <PackagePath>ui/dist/%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
+    </Content>
+  </ItemGroup>
+
+  <Target Name="ValidateMioKitWebViewAssets" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('ui\dist\index.html')" Text="缺少 WebView2 入口 ui/dist/index.html。请在 plugin/vue-ui 中先运行 pnpm build。" />
+  </Target>
+
+  <Target Name="GenerateMioKitPluginManifest" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('plugin.json')" Text="MioKit 插件包必须在项目根目录提供 plugin.json。" />
+    <PropertyGroup>
+      <_MioKitPackIntermediate>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))</_MioKitPackIntermediate>
+      <_MioKitPackCommand>powershell -NoProfile -NonInteractive -Command "&amp; {
+        $ErrorActionPreference = 'Stop';
+        $plugin = Get-Content -LiteralPath $env:MIOKIT_PACK_MANIFEST -Raw -Encoding UTF8 | ConvertFrom-Json;
+        if ($plugin.metadataVersion -ne '1.0') { throw 'plugin.json must use metadataVersion 1.0.' };
+        foreach ($field in @('id', 'name', 'assembly', 'minSdkVersion')) {
+          if ([string]::IsNullOrWhiteSpace($plugin.$field)) { throw ('plugin.json must include a nonempty ' + $field + '.') }
+        };
+        foreach ($field in @('pluginVersion', 'releaseState', 'releaseDate')) {
+          if ($plugin.PSObject.Properties.Name -contains $field) { throw ('plugin.json must omit ' + $field + '. Use the NuGet package version.') }
+        };
+        $directory = $env:MIOKIT_PACK_INTERMEDIATE;
+        [IO.Directory]::CreateDirectory($directory) | Out-Null;
+        $envelope = [ordered]@{ schema = 'miokit.plugin-package'; schemaVersion = 1; plugin = $plugin };
+        $descriptionPath = Join-Path $directory 'miokit-package-description.json';
+        $envelope | ConvertTo-Json -Depth 100 -Compress | Set-Content -LiteralPath $descriptionPath -Encoding UTF8 -NoNewline;
+        $icon = [string]$plugin.icon;
+        $iconPath = Join-Path $directory 'miokit-package-icon.txt';
+        if (-not [string]::IsNullOrWhiteSpace($icon)) {
+          $icon.Replace('\', '/') | Set-Content -LiteralPath $iconPath -Encoding UTF8 -NoNewline;
+        } elseif (Test-Path -LiteralPath $iconPath) {
+          Remove-Item -LiteralPath $iconPath -Force
+        }
+      }"</_MioKitPackCommand>
+    </PropertyGroup>
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" EnvironmentVariables="MIOKIT_PACK_MANIFEST=$([MSBuild]::Escape('$(MSBuildProjectDirectory)\plugin.json'));MIOKIT_PACK_INTERMEDIATE=$([MSBuild]::Escape('$(_MioKitPackIntermediate)'))" Command="$([System.Text.RegularExpressions.Regex]::Replace('$(_MioKitPackCommand)', '\s*\r?\n\s*', ' '))" />
+    <ReadLinesFromFile File="$(_MioKitPackIntermediate)miokit-package-icon.txt" Condition="Exists('$(_MioKitPackIntermediate)miokit-package-icon.txt')">
+      <Output TaskParameter="Lines" ItemName="_MioKitPackageIconLines" />
+    </ReadLinesFromFile>
+    <PropertyGroup>
+      <PackageDescription>$([System.IO.File]::ReadAllText('$(_MioKitPackIntermediate)miokit-package-description.json'))</PackageDescription>
+      <PackageIcon>@(_MioKitPackageIconLines)</PackageIcon>
+    </PropertyGroup>
+  </Target>
+</Project>
